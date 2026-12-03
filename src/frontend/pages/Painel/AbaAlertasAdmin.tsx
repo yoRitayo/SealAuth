@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { alertasService } from '../../services/Alertas/alertas-service';
 import { bloqueiosIpService } from '../../services/BloqueiosIP/bloqueios-ip-service';
 import { ApiError } from '../../services/api';
-import type { Alerta } from '../../services/types/alertas-types';
+import type { Alerta, VerificacaoAlertas } from '../../services/types/alertas-types';
 import type { BloqueioIP } from '../../services/types/bloqueios-ip-types';
 import { Button } from '../../style/componentes/button';
 import {
@@ -40,6 +40,24 @@ export function AbaAlertasAdmin() {
   const [erro, setErro] = useState('');
   const [abrirCriacao, setAbrirCriacao] = useState(false);
   const [alertaSelecionado, setAlertaSelecionado] = useState<Alerta | null>(null);
+  const [verificacao, setVerificacao] = useState<VerificacaoAlertas | null>(null);
+  const [verificando, setVerificando] = useState(false);
+  const [erroVerificacao, setErroVerificacao] = useState('');
+
+  // Recalcula hash e assinatura de todos os alertas no servidor (GET /alertas/verificar)
+  const verificarIntegridade = async () => {
+    setVerificando(true);
+    setErroVerificacao('');
+    try {
+      setVerificacao(await alertasService.verificar());
+    } catch (erroCapturado) {
+      setErroVerificacao(
+        erroCapturado instanceof ApiError ? erroCapturado.message : 'Não foi possível verificar os alertas.',
+      );
+    } finally {
+      setVerificando(false);
+    }
+  };
 
   useEffect(() => {
     alertasService
@@ -51,7 +69,15 @@ export function AbaAlertasAdmin() {
 
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
+      <div className="flex justify-end gap-2">
+        <Button
+          variant="outline"
+          className="rounded-xl"
+          onClick={() => void verificarIntegridade()}
+          disabled={verificando}
+        >
+          {verificando ? 'Verificando…' : 'Verificar integridade'}
+        </Button>
         <Dialog open={abrirCriacao} onOpenChange={setAbrirCriacao}>
           <DialogTrigger asChild>
             <Button className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white">+ Novo alerta</Button>
@@ -64,6 +90,21 @@ export function AbaAlertasAdmin() {
           />
         </Dialog>
       </div>
+
+      {erroVerificacao && <p className="text-sm text-red-600">{erroVerificacao}</p>}
+      {verificacao && (
+        <p
+          className={`text-sm rounded-lg p-3 ${
+            verificacao.integros ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-800'
+          }`}
+        >
+          {verificacao.integros
+            ? `Integridade confirmada: ${verificacao.total - verificacao.legados.length} alerta(s) com hash e assinatura válidos.`
+            : `Alerta(s) adulterado(s): ${verificacao.invalidos.map((id) => `#${id}`).join(', ')}.`}
+          {verificacao.legados.length > 0 &&
+            ` ${verificacao.legados.length} alerta(s) legado(s), criados antes da v2.0, não são verificáveis.`}
+        </p>
+      )}
 
       {carregando && <p className="text-gray-500">Carregando…</p>}
       {erro && <p className="text-red-600">{erro}</p>}
@@ -146,46 +187,8 @@ function FormularioCriarAlerta({ onCriado }: { onCriado: (alerta: Alerta) => voi
   const [evento, setEvento] = useState(EVENTOS_POSSIVEIS[0].valor);
   const [ip, setIp] = useState('203.0.113.7');
   const [jsonbTexto, setJsonbTexto] = useState(TEMPLATE_DADOS);
-  const [hashAnterior, setHashAnterior] = useState('');
-  const [hashAtual, setHashAtual] = useState('');
-  const [assinatura, setAssinatura] = useState('');
   const [erro, setErro] = useState('');
   const [carregando, setCarregando] = useState(false);
-  const [gerando, setGerando] = useState(false);
-
-  const gerarAssinatura = async () => {
-    setErro('');
-
-    let jsonb: Record<string, unknown>;
-    try {
-      jsonb = JSON.parse(jsonbTexto || '{}');
-    } catch {
-      setErro('O campo "dados (JSON)" não é um JSON válido.');
-      return;
-    }
-
-    if (!hashAnterior) {
-      setErro('Preencha o hash anterior antes de gerar a assinatura.');
-      return;
-    }
-
-    setGerando(true);
-    try {
-      const resultado = await alertasService.gerarAssinatura({
-        id_usuario: idUsuario,
-        evento,
-        ip,
-        jsonb,
-        hash_anterior: hashAnterior,
-      });
-      setHashAtual(resultado.hash_atual);
-      setAssinatura(resultado.assinatura);
-    } catch (erroCapturado) {
-      setErro(erroCapturado instanceof ApiError ? erroCapturado.message : 'Não foi possível gerar a assinatura.');
-    } finally {
-      setGerando(false);
-    }
-  };
 
   const criar = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -202,13 +205,10 @@ function FormularioCriarAlerta({ onCriado }: { onCriado: (alerta: Alerta) => voi
     setCarregando(true);
     try {
       const alerta = await alertasService.criar({
-        id_usuario: idUsuario,
+        id_usuario: idUsuario.trim() || null,
         evento,
         ip,
         jsonb,
-        hash_anterior: hashAnterior,
-        hash_atual: hashAtual,
-        assinatura,
       });
       onCriado(alerta);
     } catch (erroCapturado) {
@@ -226,14 +226,13 @@ function FormularioCriarAlerta({ onCriado }: { onCriado: (alerta: Alerta) => voi
       <form onSubmit={criar} className="space-y-3">
         <div className="space-y-1">
           <Label htmlFor="id_usuario">
-            ID do usuário (UUID)
+            ID do usuário (UUID, opcional)
           </Label>
           <Input
             id="id_usuario"
             value={idUsuario}
             onChange={(e) => setIdUsuario(e.target.value)}
-            placeholder="Copie do campo UUID nos logs de auditoria"
-            required
+            placeholder="Vazio para um alerta só por IP"
           />
         </div>
 
@@ -288,61 +287,9 @@ function FormularioCriarAlerta({ onCriado }: { onCriado: (alerta: Alerta) => voi
           <Textarea id="jsonb" value={jsonbTexto} onChange={(e) => setJsonbTexto(e.target.value)} rows={3} />
         </div>
 
-        <div className="space-y-1">
-          <div className="flex items-center">
-            <Label htmlFor="hash_anterior">Hash anterior</Label>
-            <ModalAjuda
-              titulo="Hash Anterior"
-              descricao={
-                <div>
-                  <p>SHA256 criptográfico do último evento na sequência de auditoria.</p>
-                  <p className="mt-2">Forma uma cadeia: cada novo evento referencia o anterior, garantindo que nenhum evento foi deletado ou alterado.</p>
-                  <p className="mt-2 text-gray-600">Você pode copiá-lo do último evento nos logs de auditoria.</p>
-                </div>
-              }
-            />
-          </div>
-          <Input id="hash_anterior" value={hashAnterior} onChange={(e) => setHashAnterior(e.target.value)} placeholder="Cole o hash do evento anterior" required />
-        </div>
-
-        <div className="space-y-1">
-          <div className="flex items-center">
-            <Label htmlFor="hash_atual">Hash atual e assinatura</Label>
-            <ModalAjuda
-              titulo="Geração Automática"
-              descricao={
-                <div>
-                  <p className="mb-2">O sistema gera automaticamente:</p>
-                  <ul className="list-disc list-inside space-y-1 text-sm mb-3">
-                    <li><strong>Hash atual:</strong> SHA256 do evento (protege contra alterações)</li>
-                    <li><strong>Assinatura:</strong> Prova criptográfica da integridade</li>
-                  </ul>
-                  <p className="text-sm text-gray-600">Clique no botão abaixo para gerar.</p>
-                </div>
-              }
-            />
-          </div>
-          <Button
-            type="button"
-            onClick={gerarAssinatura}
-            disabled={gerando || carregando || !idUsuario || !hashAnterior}
-            className="w-full rounded-xl bg-purple-600 hover:bg-purple-700 text-white mb-3"
-          >
-            {gerando ? 'Gerando...' : 'Gerar hash atual e assinatura'}
-          </Button>
-          {hashAtual && (
-            <div className="bg-green-50 border border-green-200 rounded-lg p-3 space-y-2">
-              <div className="text-sm">
-                <p className="text-gray-600 mb-1">Hash atual:</p>
-                <p className="font-mono text-xs bg-white p-2 rounded border break-all">{hashAtual}</p>
-              </div>
-              <div className="text-sm">
-                <p className="text-gray-600 mb-1">Assinatura:</p>
-                <p className="font-mono text-xs bg-white p-2 rounded border break-all">{assinatura}</p>
-              </div>
-            </div>
-          )}
-        </div>
+        <p className="text-xs text-gray-600">
+          O hash SHA-256 e a assinatura RSA-PSS do alerta são calculados pelo servidor no momento da criação.
+        </p>
 
         {erro && <p className="text-sm text-red-600">{erro}</p>}
         <DialogFooter>

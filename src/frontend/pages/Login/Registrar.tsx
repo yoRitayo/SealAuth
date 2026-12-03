@@ -30,7 +30,10 @@ export function Registrar({ comRegistroBemSucedido }: RegistrarPageProps) {
     setDadosFormulario(novosDados);
 
     if (name === "senha") {
-      const resultado = ValidadorDeSenha.validar(value);
+      const resultado = ValidadorDeSenha.validar(value, {
+        nomeUsuario: novosDados.nomeUsuario,
+        email: novosDados.email,
+      });
       setErroEmailouSenha(resultado.eValida ? "" : (resultado.erro || ""));
     }
 
@@ -45,7 +48,10 @@ export function Registrar({ comRegistroBemSucedido }: RegistrarPageProps) {
     e.preventDefault();
 
     const resultadoValidacaoEmail = emailSchema.safeParse(dadosFormulario.email);
-    const resultadoValidacaoSenha = ValidadorDeSenha.validar(dadosFormulario.senha);
+    const resultadoValidacaoSenha = ValidadorDeSenha.validar(dadosFormulario.senha, {
+      nomeUsuario: dadosFormulario.nomeUsuario,
+      email: dadosFormulario.email,
+    });
 
     if (!resultadoValidacaoSenha.eValida || !resultadoValidacaoEmail.success) {
       setErroEmailouSenha(

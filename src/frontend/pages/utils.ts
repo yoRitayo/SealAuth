@@ -18,7 +18,28 @@ export class ValidadorDeSenha {
     ]);
 
 
-    public static validar(senha: string): { eValida: boolean; erro?: string } {
+    // Mesma regra de schemas/senha.py (contem_identidade): a senha não pode conter o nome
+    // de usuário, o e-mail nem a parte local do e-mail (trechos de 3 caracteres ou mais)
+    private static contemIdentidade(senha: string, nomeUsuario?: string, email?: string): boolean {
+        const senhaNormalizada = senha.toLowerCase();
+        const trechos = [nomeUsuario ?? ''];
+        if (email) {
+            trechos.push(email, email.split('@')[0]);
+        }
+        return trechos.some((trecho) => {
+            const t = trecho.trim().toLowerCase();
+            return t.length >= 3 && senhaNormalizada.includes(t);
+        });
+    }
+
+    public static validar(
+        senha: string,
+        identidade: { nomeUsuario?: string; email?: string } = {},
+    ): { eValida: boolean; erro?: string } {
+        if (this.contemIdentidade(senha, identidade.nomeUsuario, identidade.email)) {
+            return { eValida: false, erro: "A senha não pode conter o nome de usuário nem o e-mail." };
+        }
+
         const regexSenhaDesejada = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/
 
         // Proibir caracteres idênticos repetidos mais de uma vez consecutiva
@@ -37,7 +58,10 @@ export class ValidadorDeSenha {
             return { eValida: false, erro: "A senha deve ter no mínimo 8 caracteres, com letras maiúscula/minúscula, 1 dígito e ao menos um símbolo especial" };
         }
 
-        if (this.SENHAS_IMPEDIDAS.has(senha.toLowerCase().trim())) {
+        // Compara também a senha sem símbolos: "Senha@123" vira "senha123" (mesma regra do backend)
+        const normalizada = senha.toLowerCase().trim();
+        const semSimbolos = normalizada.replace(/[^a-z0-9]/g, '');
+        if (this.SENHAS_IMPEDIDAS.has(normalizada) || this.SENHAS_IMPEDIDAS.has(semSimbolos)) {
             return { eValida: false, erro: "Esta senha é muito comum ou foi vazada. Escolha outra." };
         }
 

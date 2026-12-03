@@ -111,7 +111,9 @@ function CartaoAlterarSenha() {
     if (!usuario) return;
     setMensagem(null);
 
-    const validacao = ValidadorDeSenha.validar(novaSenha);
+    // O e-mail não vem no perfil (fica cifrado no servidor): aqui só o nome; o
+    // servidor confere também o e-mail
+    const validacao = ValidadorDeSenha.validar(novaSenha, { nomeUsuario: usuario.nome_usuario });
     if (!validacao.eValida) {
       setMensagem({ tipo: 'erro', texto: validacao.erro || 'Senha inválida.' });
       return;
