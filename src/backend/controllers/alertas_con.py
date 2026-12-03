@@ -1,42 +1,20 @@
-import base64
-from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated
 from uuid import UUID
 
-from auditoria import calcular_hash
 from controle_acesso import ChecadorPermissao
-from cripto import assinar
 from database import entidades
 from database.database import obter_db
+from deteccao import criar_alerta_assinado, verificar_alerta
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
 from schemas import Alerta, AlertaCriar
 from sqlalchemy.orm import Session
-
-
-class DadosAlertaParaAssinar(BaseModel):
-    id_usuario: UUID
-    evento: str
-    ip: str
-    jsonb: dict[str, Any]
-    hash_anterior: str
-
-
-class ResultadoAssinatura(BaseModel):
-    hash_atual: str
-    assinatura: str
 
 
 class AlertasController:
     def __init__(self):
         self.router = APIRouter(tags=["alertas"])
-        self.router.add_api_route(
-            "/alertas/gerar-assinatura",
-            self.gerar_assinatura,
-            methods=["POST"],
-            response_model=ResultadoAssinatura,
-            dependencies=[Depends(ChecadorPermissao("gerenciar_bloqueios"))],
-        )
+        # A antiga rota /alertas/gerar-assinatura foi removida: ela devolvia uma assinatura
+        # válida da chave do servidor para qualquer conteúdo enviado.
         self.router.add_api_route(
             "/alertas",
             self.criar_alerta,
@@ -50,6 +28,12 @@ class AlertasController:
             self.listar_alertas,
             methods=["GET"],
             response_model=list[Alerta],
+            dependencies=[Depends(ChecadorPermissao("ler_alertas"))],
+        )
+        self.router.add_api_route(
+            "/alertas/verificar",
+            self.verificar_alertas,
+            methods=["GET"],
             dependencies=[Depends(ChecadorPermissao("ler_alertas"))],
         )
         self.router.add_api_route(
@@ -74,30 +58,37 @@ class AlertasController:
             .all()
         )
 
-    async def gerar_assinatura(
-        self, dados: DadosAlertaParaAssinar
-    ) -> ResultadoAssinatura:
-        hash_atual = calcular_hash(
-            hash_anterior=dados.hash_anterior,
-            ts=datetime.now(UTC),
-            id_usuario=dados.id_usuario,
-            evento=dados.evento,
-            ip=dados.ip,
-            detalhes=dados.jsonb,
-        )
-        assinatura_bytes = assinar(hash_atual.encode())
-        assinatura_base64 = base64.b64encode(assinatura_bytes).decode()
-        return ResultadoAssinatura(
-            hash_atual=hash_atual, assinatura=assinatura_base64
-        )
+    # def (e não async def): o FastAPI roda em thread separada, e as verificações RSA de
+    # muitos alertas não bloqueiam o laço de eventos que atende as demais requisições
+    def verificar_alertas(self, db: Annotated[Session, Depends(obter_db)]) -> dict:
+        # Recalcula o hash e confere a assinatura RSA-PSS de cada alerta gravado.
+        # Alertas do servidor sempre têm hash_anterior vazio. Os criados até a v1.0 pela
+        # rota removida /alertas/gerar-assinatura trazem hash_anterior preenchido pelo
+        # cliente e um hash calculado com outro instante: não são verificáveis e são
+        # listados à parte como legados, não como adulterados.
+        invalidos: list[int] = []
+        legados: list[int] = []
+        total = 0
+        consulta = db.query(entidades.Alerta).order_by(entidades.Alerta.id)
+        for alerta in consulta.yield_per(500):
+            total += 1
+            if alerta.hash_anterior:
+                legados.append(alerta.id)
+            elif not verificar_alerta(alerta):
+                invalidos.append(alerta.id)
+        return {
+            "integros": not invalidos,
+            "total": total,
+            "invalidos": invalidos,
+            "legados": legados,
+        }
 
     async def criar_alerta(
         self, dados: AlertaCriar, db: Annotated[Session, Depends(obter_db)]
     ) -> entidades.Alerta:
-        alerta = entidades.Alerta(
-            **dados.model_dump(), criado_em=datetime.now(UTC)
-        )  # forma o dicionário com o dado
-        db.add(alerta)
+        alerta = criar_alerta_assinado(
+            db, dados.evento, str(dados.ip), dados.jsonb, dados.id_usuario
+        )
         db.commit()
         db.refresh(alerta)
         return alerta

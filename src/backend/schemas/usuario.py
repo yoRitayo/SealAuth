@@ -1,14 +1,25 @@
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, EmailStr, StringConstraints, model_validator
 
 from schemas.base import Entidade
-from schemas.senha import SenhaForte
+from schemas.senha import SenhaForte, recusar_senha_com_identidade
 
 Papel = Literal["admin", "analista", "usuario"]
 Status = Literal["pendente", "ativo", "bloqueado"]
+
+# Formato e tamanho das entradas de identidade (E10). O nome de usuário vai para logs,
+# alertas e telas: só letras sem acento, dígitos, ponto, hífen e sublinhado.
+NomeUsuario = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=3, max_length=32, pattern=r"^[A-Za-z0-9._-]+$"
+    ),
+]
+# EmailStr valida o formato (email-validator, sem consulta de DNS); 254 é o limite da RFC 5321
+Email = Annotated[EmailStr, StringConstraints(max_length=254)]
 
 
 class Usuario(Entidade):
@@ -48,16 +59,21 @@ class UsuarioCriar(BaseModel):
             ]
         }
     )
-    nome_usuario: str
-    email: str
+    nome_usuario: NomeUsuario
+    email: Email
     senha: SenhaForte
+
+    @model_validator(mode="after")
+    def _senha_sem_identidade(self) -> "UsuarioCriar":
+        recusar_senha_com_identidade(self.senha, self.nome_usuario, self.email)
+        return self
 
 
 class UsuarioAtualizarNome(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={"examples": [{"nome_usuario": "ana.silva"}]}
     )
-    nome_usuario: str
+    nome_usuario: NomeUsuario
 
 
 class UsuarioAtualizarSenha(BaseModel):
@@ -82,7 +98,7 @@ class EsqueciSenha(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={"examples": [{"email": "ana@exemplo.com"}]}
     )
-    email: str
+    email: Email
 
 
 class RedefinirSenha(BaseModel):
@@ -109,7 +125,7 @@ class ReenviarAtivacao(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={"examples": [{"email": "ana@exemplo.com"}]}
     )
-    email: str
+    email: Email
 
 
 # O refresh token fica em um cookie HttpOnly

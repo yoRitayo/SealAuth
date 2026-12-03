@@ -7,7 +7,7 @@ from uuid import UUID
 
 from auditoria import calcular_hash, ip_requisicao
 from config import LIMITE_FALHAS_LOGIN
-from cripto import assinar
+from cripto import assinar, verificar_assinatura
 from database import entidades
 from database.database import obter_db
 from fastapi import Depends, HTTPException, Request, status
@@ -77,12 +77,24 @@ def registrar_alerta(
 ) -> entidades.Alerta:
     # O alerta reaproveita as colunas existentes: evento = regra, jsonb = severidade e detalhes.
     # Cada alerta é assinado individualmente; a cadeia fica no log de auditoria (alerta_criado).
-    agora = datetime.now(UTC)
     jsonb = {"severidade": severidade, "descricao": descricao, **detalhes}
-    hash_atual = calcular_hash("", agora, id_usuario, regra, ip, jsonb)
+    return criar_alerta_assinado(db, regra, ip, jsonb, id_usuario)
+
+
+def criar_alerta_assinado(
+    db: Session,
+    evento: str,
+    ip: str,
+    jsonb: dict[str, Any],
+    id_usuario: UUID | None = None,
+) -> entidades.Alerta:
+    # Hash e assinatura são sempre calculados aqui, no servidor: nenhum cliente envia
+    # (nem obtém) uma assinatura pronta da chave privada
+    agora = datetime.now(UTC)
+    hash_atual = calcular_hash("", agora, id_usuario, evento, ip, jsonb)
     alerta = entidades.Alerta(
         id_usuario=id_usuario,
-        evento=regra,
+        evento=evento,
         ip=ip,
         jsonb=jsonb,
         hash_anterior="",
@@ -92,6 +104,21 @@ def registrar_alerta(
     )
     db.add(alerta)
     return alerta
+
+
+def verificar_alerta(alerta: entidades.Alerta) -> bool:
+    # Confere se o alerta gravado ainda corresponde ao hash e à assinatura do servidor
+    esperado = calcular_hash(
+        alerta.hash_anterior,
+        alerta.criado_em,
+        alerta.id_usuario,
+        alerta.evento,
+        str(alerta.ip),
+        alerta.jsonb,
+    )
+    return alerta.hash_atual == esperado and verificar_assinatura(
+        alerta.hash_atual.encode(), bytes(alerta.assinatura)
+    )
 
 
 def bloquear_ip(db: Session, ip: str, alerta: entidades.Alerta) -> entidades.BloqueioIP:

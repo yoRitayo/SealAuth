@@ -1,7 +1,11 @@
+import logging
 from datetime import UTC, datetime
 
 from database import entidades
-from sqlalchemy.orm import Session
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, defer
+
+logger = logging.getLogger("sealauth.bloqueio")
 
 
 def limpar_bloqueios_expirados(db: Session) -> int:
@@ -10,9 +14,13 @@ def limpar_bloqueios_expirados(db: Session) -> int:
     Returns:
         Número de usuários desbloqueados
     """
+    agora = datetime.now(UTC)
     try:
-        agora = datetime.now(UTC)
-        usuarios_bloqueados = db.query(entidades.Usuario).filter(
+        # defer: o e-mail cifrado não é carregado nem decifrado aqui. Sem isso, um único
+        # e-mail ilegível (InvalidTag) derrubaria todo login e a listagem de usuários.
+        usuarios_bloqueados = db.query(entidades.Usuario).options(
+            defer(entidades.Usuario.email)
+        ).filter(
             entidades.Usuario.status == "bloqueado",
             entidades.Usuario.bloqueado_ate.isnot(None),
             entidades.Usuario.bloqueado_ate <= agora,
@@ -25,7 +33,10 @@ def limpar_bloqueios_expirados(db: Session) -> int:
 
         if usuarios_bloqueados:
             db.commit()
-
-        return len(usuarios_bloqueados)
-    except (AttributeError, Exception):
+    except SQLAlchemyError:
+        # Só erros de banco são tolerados: a rota segue e o bloqueio expirado é tratado
+        # depois (o login também confere bloqueado_ate). Antes, qualquer exceção era engolida.
+        db.rollback()
+        logger.exception("Falha ao limpar bloqueios expirados")
         return 0
+    return len(usuarios_bloqueados)

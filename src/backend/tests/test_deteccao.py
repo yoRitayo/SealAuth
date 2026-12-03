@@ -341,8 +341,17 @@ class _LoginDb(_DbFalso):
     def filter(self, *args):
         return self
 
+    def options(self, *args):
+        # limpar_bloqueios_expirados adia o carregamento do e-mail cifrado
+        return self
+
     def first(self):
         return self.usuario
+
+    def all(self):
+        # limpar_bloqueios_expirados: nenhuma conta com bloqueio vencido. Antes, a falta
+        # deste método era escondida pelo "except Exception" da rotina de limpeza.
+        return []
 
 
 def _login(monkeypatch, db, dentro_do_limite=True):

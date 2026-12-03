@@ -22,7 +22,8 @@ class Alerta(Base):
     __tablename__ = "ALERTAS"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    # Nulo em alerta só por IP (credential stuffing); excluir o usuário não apaga o alerta
+    # Nulo em alerta só por IP (credential stuffing). A FK existe só no ORM: protecoes.sql
+    # remove a constraint no banco, e o id fica gravado mesmo depois da exclusão do usuário
     id_usuario: Mapped[UUID | None] = mapped_column(
         ForeignKey("USUARIOS.id", ondelete="SET NULL"), nullable=True
     )

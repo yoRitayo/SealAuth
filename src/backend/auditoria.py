@@ -3,6 +3,7 @@
 # gravado na mesma transação da mudança que ele descreve, sem chamadas nos controllers.
 import hashlib
 import json
+import logging
 from collections.abc import Iterable
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -13,6 +14,8 @@ from database import entidades
 from database.database import SessaoLocal
 from sqlalchemy import event, inspect, select, text
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger("sealauth.auditoria")
 
 HASH_GENESE = "0" * 64
 # Serializa as inserções no log: sem isso, duas transações leem o mesmo hash_anterior
@@ -162,9 +165,11 @@ def _coletar_eventos(sessao: Session) -> list[tuple[Any, str, str | None, dict]]
 @event.listens_for(SessaoLocal, "before_flush")
 def _registrar_auditoria(sessao: Session, contexto, instancias) -> None:
     eventos = _coletar_eventos(sessao)
-    if not eventos:
-        return
+    if eventos:
+        _gravar_eventos(sessao, eventos)
 
+
+def _gravar_eventos(sessao: Session, eventos: list[tuple[Any, str, str | None, dict]]) -> None:
     conexao = sessao.connection()
     conexao.execute(text("SELECT pg_advisory_xact_lock(:chave)"), {"chave": CHAVE_LOCK_LOG})
     anterior = conexao.execute(
@@ -191,6 +196,28 @@ def _registrar_auditoria(sessao: Session, contexto, instancias) -> None:
             )
         )
         anterior = hash_atual
+
+
+# ------- EVENTOS SEM ESCRITA NO BANCO -------------
+def registrar_evento(
+    sessao: Session, id_usuario: Any, evento: str, detalhes: dict[str, Any]
+) -> None:
+    """Grava na trilha um evento que não altera dados (ex.: acesso negado).
+
+    O listener before_flush só enxerga escritas; eventos como um 403 do RBAC ou um pedido
+    de recuperação de senha entram aqui. Usa a sessão da própria requisição e faz o
+    commit na hora: abrir uma segunda sessão exigiria duas conexões do pool por
+    requisição, e muitos 403 simultâneos esgotariam o pool. Quem chama não pode ter
+    alterações pendentes na sessão (as rotas que usam esta função só leram dados).
+    Se o banco falhar, a resposta da rota não muda: o acesso continua negado e a
+    falha vai para o log da aplicação.
+    """
+    try:
+        _gravar_eventos(sessao, [(id_usuario, evento, None, detalhes)])
+        sessao.commit()
+    except Exception:  # auditoria não pode derrubar a rota
+        sessao.rollback()
+        logger.exception("Falha ao gravar o evento de auditoria %s", evento)
 
 
 # ------- ÍNDICE DO E-MAIL -------------

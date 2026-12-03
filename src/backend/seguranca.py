@@ -33,6 +33,17 @@ def verificar_senha(senha_hash: str, senha: str) -> bool:
         return False
 
 
+# Hash de uma senha aleatória, com os mesmos parâmetros do hasher. Quando o login falha
+# antes de chegar ao Argon2id (usuário inexistente, conta bloqueada ou pendente), a API
+# verifica a senha contra este hash: o tempo de resposta fica igual ao de senha incorreta
+# e deixa de revelar se a conta existe (timing attack / enumeração de usuários).
+_HASH_FICTICIO = hasher.hash(secrets.token_urlsafe(32))
+
+
+def simular_verificacao_senha(senha: str) -> None:
+    verificar_senha(_HASH_FICTICIO, senha)
+
+
 # ------- REFRESH TOKEN -------------
 def gerar_refresh_token() -> str:
     # 32 bytes de entropia (256 bits), codificados em base64url

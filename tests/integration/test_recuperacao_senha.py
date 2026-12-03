@@ -32,6 +32,16 @@ class RedisSimulado:
         self.dados[chave] = (valor, expiracao)
         return True
 
+    def get(self, chave):
+        # Consulta sem consumir (usada antes de validar a nova senha)
+        registro = self.dados.get(chave)
+        if registro is None:
+            return None
+        valor, expiracao = registro
+        if expiracao is not None and self.tempo >= expiracao:
+            return None
+        return valor
+
     def getdel(self, chave):
         # Remove a chave sempre; se já expirou, devolve None
         registro = self.dados.pop(chave, None)
@@ -54,6 +64,8 @@ class RedisSimulado:
 def ambiente_t09(monkeypatch):
     usuario = SimpleNamespace(
         id=uuid4(),
+        nome_usuario="ana",
+        email="ana@exemplo.com",
         senha="hash-antigo",
         falhas_consecutivas=2,
     )
@@ -189,3 +201,21 @@ def test_t09_token_invalido_rejeitado(ambiente_t09):
     assert usuario.senha == "hash-antigo"
 
     banco.commit.assert_not_called()
+
+
+# CENÁRIO 5 - Senha recusada pela política não gasta o link de uso único
+def test_t09_senha_recusada_nao_consome_o_token(ambiente_t09):
+    cliente, usuario, banco, redis_falso = ambiente_t09
+    token = redis_cliente.criar_token_redefinicao(usuario.id)
+
+    recusada = cliente.post(
+        "/auth/redefinir-senha",
+        json={"token": token, "nova_senha": "Ana#Segura2026x"},  # contém o nome "ana"
+    )
+    assert recusada.status_code == 422
+    assert usuario.senha == "hash-antigo"
+
+    # O mesmo link continua valendo para uma senha aceita
+    aceita = redefinir_senha(cliente, token)
+    assert aceita.status_code == 200
+    assert usuario.senha == f"hash-simulado:{NOVA_SENHA}"

@@ -149,3 +149,10 @@ def criar_token_redefinicao(usuario_id: "uuid.UUID | str") -> str:
 
 def consumir_token_redefinicao(token: str) -> str | None:
     return _consumir_token_uso_unico("redefinicao", token)
+
+
+def consultar_token_redefinicao(token: str) -> str | None:
+    # Só lê, sem consumir: permite validar a nova senha antes de gastar o token.
+    # O consumo (GETDEL) continua sendo o passo que efetiva a redefinição.
+    valor = cliente.get(f"redefinicao:{hash_refresh_token(token)}")
+    return _texto(valor) if valor else None

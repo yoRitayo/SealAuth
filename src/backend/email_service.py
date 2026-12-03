@@ -3,6 +3,7 @@
 import html
 import logging
 import smtplib
+import ssl
 from email.message import EmailMessage
 
 from config import (
@@ -106,7 +107,9 @@ def enviar_email(
         mensagem.add_alternative(html_corpo, subtype="html")
 
     with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as servidor:
-        servidor.starttls()
+        # Sem contexto, o smtplib não valida o certificado nem o nome do servidor e um
+        # atacante no caminho poderia se passar pelo SMTP (e ler os links de redefinição)
+        servidor.starttls(context=ssl.create_default_context())
         if SMTP_USER:
             servidor.login(SMTP_USER, SMTP_SENHA)
         servidor.send_message(mensagem)

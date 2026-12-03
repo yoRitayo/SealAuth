@@ -3,7 +3,7 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 from config import FRONTEND_URL
-from controle_acesso import PERMISSOES, ChecadorPermissao
+from controle_acesso import PERMISSOES, ChecadorPermissao, registrar_acesso_negado
 from database import entidades
 from database.database import obter_db
 from email_service import enviar_email_ativacao
@@ -16,6 +16,7 @@ from schemas import (
     UsuarioAtualizarSenha,
     UsuarioCriar,
 )
+from schemas.senha import MENSAGEM_SENHA_COM_IDENTIDADE, contem_identidade
 from seguranca import gerar_hash_senha, verificar_senha, verificar_usuario
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -172,6 +173,9 @@ class UsuariosController:
         if usuario_atual.id != id_usuario and not _pode_gerenciar_usuarios(
             usuario_atual
         ):
+            registrar_acesso_negado(
+                db, usuario_atual, "perfil_de_outro_usuario", f"GET /usuarios/{id_usuario}"
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Você só pode ver o próprio perfil",
@@ -187,6 +191,12 @@ class UsuariosController:
         usuario_atual: Annotated[entidades.Usuario, Depends(verificar_usuario)],
     ) -> entidades.Usuario:
         if usuario_atual.id != id_usuario:
+            registrar_acesso_negado(
+                db,
+                usuario_atual,
+                "nome_de_outro_usuario",
+                f"PATCH /usuarios/{id_usuario}/nome_usuario",
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Você só pode alterar o próprio nome",
@@ -211,6 +221,12 @@ class UsuariosController:
         usuario_atual: Annotated[entidades.Usuario, Depends(verificar_usuario)],
     ) -> entidades.Usuario:
         if usuario_atual.id != id_usuario:
+            registrar_acesso_negado(
+                db,
+                usuario_atual,
+                "senha_de_outro_usuario",
+                f"PATCH /usuarios/{id_usuario}/senha",
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Você só pode alterar a própria senha",
@@ -223,6 +239,13 @@ class UsuariosController:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Nova senha não pode ser igual à senha atual",
+            )
+        if contem_identidade(
+            dados.nova_senha, usuario_atual.nome_usuario, usuario_atual.email
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=MENSAGEM_SENHA_COM_IDENTIDADE,
             )
         usuario_atual.senha = gerar_hash_senha(dados.nova_senha)
         db.commit()
