@@ -1,0 +1,132 @@
+# Proxy reverso do SealAuth (E08): termina o TLS na borda e é o único serviço com portas
+# publicadas. A imagem oficial do Nginx troca ${HSTS_MAX_AGE} pelo valor do ambiente
+# (envsubst em /etc/nginx/templates) antes de subir.
+#
+#   http://localhost        -> 301 para https://localhost
+#   https://localhost       -> frontend (Vite, porta 3000 da rede interna)
+#   https://localhost:8443  -> API (Uvicorn, porta 8000 da rede interna)
+
+server_tokens off;  # não anuncia a versão do Nginx
+
+# ------- TLS (perfil "intermediate" da Mozilla) -------------
+ssl_certificate     /etc/nginx/certs/cert.pem;
+ssl_certificate_key /etc/nginx/certs/cert.key;
+ssl_protocols TLSv1.2 TLSv1.3;              # SSLv3, TLS 1.0 e 1.1 desabilitados
+# Só suítes com troca de chaves efêmera (ECDHE: forward secrecy) e cifra AEAD
+ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+ssl_prefer_server_ciphers off;
+ssl_ecdh_curve X25519:prime256v1:secp384r1;
+ssl_session_timeout 1d;
+ssl_session_cache shared:SealTLS:10m;
+ssl_session_tickets off;                     # tickets reutilizam chave e enfraquecem o forward secrecy
+
+# ------- PRIMEIRA CAMADA DE RATE LIMIT (E03) -------------
+# 10 tentativas de login por minuto por IP, antes de a requisição chegar à API.
+# A API mantém a segunda camada (7/min por IP e por nome de usuário, no Redis).
+limit_req_zone $binary_remote_addr zone=login_por_ip:10m rate=10r/m;
+# Pedidos que geram e-mail e evento de auditoria (recuperação e reenvio de ativação):
+# 5 por minuto por IP. A API também limita por IP e por e-mail (5/min).
+limit_req_zone $binary_remote_addr zone=email_por_ip:10m rate=5r/m;
+limit_req_status 429;
+
+# WebSocket do Vite (HMR) passa pelo proxy
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# A documentação Swagger (/docs) carrega JS e CSS do jsDelivr; o resto da API só devolve JSON
+map $uri $csp_api {
+    ~^/(docs|redoc)  "default-src 'none'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data: https://fastapi.tiangolo.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+    default          "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
+}
+
+# ------- HTTP: só redireciona -------------
+server {
+    listen 80;
+    server_name _;
+    return 301 https://$host$request_uri;
+}
+
+# ------- FRONTEND -------------
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name _;
+
+    # HSTS: o navegador passa a recusar HTTP para este host (impede SSL stripping).
+    # Em produção: max-age=31536000; includeSubDomains. Localmente o valor é curto
+    # porque o HSTS vale para "localhost" em qualquer porta e afetaria outros projetos.
+    add_header Strict-Transport-Security "max-age=${HSTS_MAX_AGE}" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+    # CSP: só recursos do próprio site; a API é a única origem extra de conexão.
+    # 'unsafe-inline' em script-src é exigido pelo servidor de desenvolvimento do Vite
+    # (preâmbulo do React Refresh); um build de produção dispensa essa exceção.
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://$host:8443 wss://$host; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" always;
+
+    location / {
+        proxy_pass http://frontend:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+}
+
+# ------- API -------------
+server {
+    listen 8443 ssl;
+    http2 on;
+    server_name _;
+
+    client_max_body_size 64k;  # a API só recebe formulários e JSON pequenos
+
+    add_header Strict-Transport-Security "max-age=${HSTS_MAX_AGE}" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header Cache-Control "no-store" always;  # respostas com tokens não ficam em cache
+    add_header Content-Security-Policy $csp_api always;
+
+    # Substitui (não acrescenta) o X-Forwarded-For: o cliente não consegue injetar um IP
+    # falso, e a API, que só confia neste proxy, enxerga o IP real para o rate limit,
+    # o IDS e a auditoria.
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+
+    location = /auth/login {
+        limit_req zone=login_por_ip burst=5 nodelay;
+        error_page 429 = @limite_excedido;
+        proxy_pass http://backend:8000;
+    }
+
+    location ~ ^/auth/(esqueci-senha|reenviar-ativacao)$ {
+        limit_req zone=email_por_ip burst=3 nodelay;
+        error_page 429 = @limite_excedido;
+        proxy_pass http://backend:8000;
+    }
+
+    # Mesmo formato do 429 da API: JSON com Retry-After. Um add_header dentro de um
+    # location substitui todos os do server, por isso os de segurança são repetidos aqui.
+    location @limite_excedido {
+        default_type application/json;
+        add_header Retry-After 60 always;
+        add_header Strict-Transport-Security "max-age=${HSTS_MAX_AGE}" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Cache-Control "no-store" always;
+        add_header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'; base-uri 'none'" always;
+        return 429 '{"detail":"Muitas tentativas. Aguarde um minuto."}';
+    }
+
+    location / {
+        proxy_pass http://backend:8000;
+    }
+}

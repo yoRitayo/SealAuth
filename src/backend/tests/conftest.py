@@ -14,7 +14,6 @@ from scripts.gerar_chaves import gerar  # noqa: E402
 _chaves = Path(tempfile.mkdtemp(prefix="sealauth-chaves-"))
 gerar(_chaves, forcar=True)
 os.environ["CHAVES_DIR"] = str(_chaves)
-os.environ.setdefault("JWT_SECRET", "segredo-dos-testes")
 
 
 @pytest.fixture

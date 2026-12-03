@@ -4,7 +4,8 @@
 // o risco de roubo via XSS. O refresh token fica em cookie HttpOnly, enviado automaticamente
 // pelo navegador com `credentials: 'include'`; por isso toda chamada passa por aqui.
 
-const BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8001';
+// Padrão: a API atrás do proxy TLS (o docker-compose define VITE_API_URL com o mesmo valor)
+const BASE_URL = import.meta.env.VITE_API_URL ?? 'https://localhost:8443';
 
 let accessToken: string | null = null;
 let refrescandoPromise: Promise<boolean> | null = null;

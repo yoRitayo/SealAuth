@@ -39,20 +39,24 @@ redis-cli:  ## redis-cli conectado ao Redis do compose
 shell-frontend:  ## terminal dentro do container do frontend
 	docker compose exec frontend sh
 
-test:  ## roda todos os testes (exceto E2E)
-	docker compose exec backend pytest -v
+# A suíte da equipe (src/backend/tests) roda dentro do contêiner. A suíte T01-T12 e os
+# testes de segurança (tests/) rodam no host: a pasta tests/ não é copiada para a imagem.
+PYTHON ?= python
 
-test-unit:  ## roda apenas testes unitários
-	docker compose exec backend pytest tests/unit -v
+test:  ## suíte da equipe (src/backend/tests) dentro do contêiner do backend
+	docker compose exec backend pytest tests -v
 
-test-integration:  ## roda apenas testes de integração
-	docker compose exec backend pytest tests/integration -v
+test-unit:  ## testes unitários T01-T04 (no host)
+	$(PYTHON) -m pytest tests/unit -v
 
-test-e2e:  ## roda testes E2E 
-	docker compose exec backend sh -c 'SEALAUTH_E2E=1 pytest tests -v -m e2e'
+test-integration:  ## testes de integração T07-T15 (no host)
+	$(PYTHON) -m pytest tests/integration -v
 
-test-all:  ## roda todos os testes incluindo E2E
-	docker compose exec backend sh -c 'SEALAUTH_E2E=1 pytest tests -v'
+test-e2e:  ## testes de segurança E2E contra a stack no ar (no host)
+	SEALAUTH_E2E=1 SEALAUTH_API_URL=https://localhost:8443 $(PYTHON) -m pytest tests/security -v -rs
+
+test-all:  ## T01-T12 e E2E (no host)
+	SEALAUTH_E2E=1 SEALAUTH_API_URL=https://localhost:8443 $(PYTHON) -m pytest tests -v -rs
 
 test-watch:  ## roda testes em modo watch 
 	docker compose exec backend pytest-watch

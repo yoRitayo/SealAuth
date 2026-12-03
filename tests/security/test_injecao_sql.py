@@ -1,8 +1,9 @@
-from urllib import request, parse, error
+import ssl
+from urllib import error, parse, request
 
 import pytest
 
-# Precisa da API no ar (SEALAUTH_API_URL, padrão :8001) e grava a tentativa no banco dela
+# Precisa da API no ar (SEALAUTH_API_URL, padrão https://localhost:8443) e grava a tentativa no banco dela
 pytestmark = pytest.mark.e2e
 
 
@@ -23,7 +24,9 @@ def test_login_rejeita_injecao_sql(api_url):
     )
 
     try:
-        with request.urlopen(requisicao, timeout=10) as resposta:
+        # Certificado autoassinado no ambiente local: o teste avalia a injeção, não a cadeia
+        contexto = ssl._create_unverified_context() if api_url.startswith("https") else None
+        with request.urlopen(requisicao, timeout=10, context=contexto) as resposta:
             status = resposta.status
     except error.HTTPError as excecao:
         status = excecao.code

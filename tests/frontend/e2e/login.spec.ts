@@ -3,11 +3,11 @@ import { expect, test, type Page } from '@playwright/test';
 // ============================================================
 // Login no navegador (Chromium), com o frontend atual.
 //
-// Toda chamada para a API (localhost:8001) é interceptada pelo
+// Toda chamada para a API (https://localhost:8443) é interceptada pelo
 // Playwright e respondida aqui: nada chega ao backend real.
 // ============================================================
 
-const API = 'http://localhost:8001';
+const API = 'https://localhost:8443';
 const ORIGEM_FRONTEND = 'http://localhost:5199';
 
 const USUARIO_ATIVO = {

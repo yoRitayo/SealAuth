@@ -162,3 +162,89 @@ def test_senha_nao_deve_aparecer_no_trafego(api_url):
             "FALHA DE SEGURANCA T20: "
             "senha encontrada em texto legivel no trafego HTTP."
         )
+
+
+# ------- SEC-2 (variante): captura com tcpdump na interface do proxy -------------
+# Para máquinas sem o TShark/Npcap. Um contêiner descartável entra no namespace de rede
+# do proxy TLS (--net container:seal_proxy) e grava, com o tcpdump, os pacotes que
+# chegam à porta publicada da API: é o mesmo trecho de rede que o cliente atravessa.
+CONTAINER_PROXY = os.getenv("SEALAUTH_PROXY_CONTAINER", "seal_proxy")
+
+
+def _docker_disponivel():
+    docker = shutil.which("docker")
+    if docker is None:
+        return None
+    estado = subprocess.run(
+        [docker, "inspect", "-f", "{{.State.Running}}", CONTAINER_PROXY],
+        capture_output=True,
+        text=True,
+    )
+    return docker if estado.stdout.strip() == "true" else None
+
+
+def test_senha_nao_deve_aparecer_no_trafego_captura_docker(api_url):
+    endereco = urlsplit(api_url)
+    if endereco.hostname not in LOCAIS:
+        pytest.skip("A captura usa o proxy desta máquina.")
+    docker = _docker_disponivel()
+    if docker is None:
+        pytest.skip(f"Docker ou contêiner {CONTAINER_PROXY} indisponível.")
+
+    porta = endereco.port or (443 if endereco.scheme == "https" else 80)
+    senha = f"SenhaFicticiaSEC2_{uuid4().hex[:8]}"
+
+    processo = subprocess.Popen(
+        [
+            docker, "run", "--rm", "-i",
+            "--net", f"container:{CONTAINER_PROXY}",
+            "--cap-add", "NET_RAW", "--cap-add", "NET_ADMIN",
+            "alpine:3.20", "sh", "-c",
+            "apk add --no-cache -q tcpdump >/dev/null && "
+            f"timeout 6 tcpdump -i any -U -s 0 -w - tcp port {porta}",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        # Espera o tcpdump anunciar que está ouvindo antes de mandar a senha
+        inicio = time.time()
+        linha = b""
+        while b"listening on" not in linha:
+            linha = processo.stderr.readline()
+            if not linha and processo.poll() is not None:
+                pytest.fail("tcpdump encerrou antes de capturar")
+            if time.time() - inicio > 60:
+                pytest.fail("tcpdump não iniciou em 60 s")
+
+        dados = parse.urlencode(
+            {"username": "usuario_ficticio_sec2", "password": senha}
+        ).encode()
+        contexto = (
+            ssl._create_unverified_context() if endereco.scheme == "https" else None
+        )
+        try:
+            with request.urlopen(
+                request.Request(f"{api_url}/auth/login", data=dados, method="POST"),
+                timeout=5,
+                context=contexto,
+            ):
+                pass
+        except error.HTTPError:
+            pass  # 401: o usuário não existe
+
+        captura, _ = processo.communicate(timeout=30)
+    finally:
+        if processo.poll() is None:
+            processo.kill()
+
+    assert len(captura) > 24, "Nenhum pacote capturado."
+    if endereco.scheme == "https":
+        # Registro TLS de handshake (0x16 0x03) presente: o canal foi de fato cifrado
+        assert b"\x16\x03" in captura, "Handshake TLS não encontrado na captura."
+    else:
+        assert b"POST /auth/login" in captura, "Requisição de login não capturada."
+
+    assert senha.encode() not in captura, (
+        "FALHA DE SEGURANCA: senha encontrada em texto legivel no trafego."
+    )

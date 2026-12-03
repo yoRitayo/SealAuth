@@ -17,4 +17,7 @@ COPY . .
 # Expõe a porta interna do container
 EXPOSE 8000
 
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+# Sem --reload: o código é copiado para a imagem (não há volume montado), então o reload
+# não tinha efeito. --proxy-headers lê o IP real do X-Forwarded-For, mas só quando a
+# requisição vem de FORWARDED_ALLOW_IPS (o proxy TLS, definido no docker-compose.yml).
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]

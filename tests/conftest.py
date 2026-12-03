@@ -16,7 +16,6 @@ from scripts.gerar_chaves import gerar  # noqa: E402
 _chaves = Path(tempfile.mkdtemp(prefix="sealauth-chaves-"))
 gerar(_chaves, forcar=True)
 os.environ["CHAVES_DIR"] = str(_chaves)
-os.environ.setdefault("JWT_SECRET", "segredo-dos-testes")
 
 # Redis e banco apontam para uma porta vazia: se algum teste escapar dos
 # mocks, ele falha em vez de mexer em dados reais. O load_dotenv() não

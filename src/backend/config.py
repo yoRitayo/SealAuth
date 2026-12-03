@@ -6,31 +6,15 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
-def _carregar_jwt_secret() -> str:
-    # Tenta um valor gerado pelo openssl
-    caminho = os.getenv("JWT_SECRET_FILE", "/run/secrets/jwt_secret")
-    if os.path.isfile(caminho):
-        with open(caminho, encoding="utf-8") as arquivo:
-            conteudo = arquivo.read().strip()
-        if conteudo:
-            return conteudo
-    # Fallback para o valor do .env
-    valor = os.getenv("JWT_SECRET", "").strip()
-    if valor:
-        return valor
-    raise RuntimeError(
-        "Nenhum segredo JWT encontrado: gere o docker secret ou defina JWT_SECRET no .env"
-    )
-
-
-JWT_SECRET = _carregar_jwt_secret()
-JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
+# O access token é assinado com RS256 (chaves em keys/, ver cripto.py). O segredo simétrico
+# JWT_SECRET não assina nada e deixou de ser obrigatório para a API subir.
 JWT_EXPIRAMENTO_MINUTOS = int(os.getenv("JWT_EXPIRAMENTO_MINUTOS", "15"))
 REFRESH_TOKEN_EXPIRAMENTO_DIAS = int(os.getenv("REFRESH_TOKEN_EXPIRAMENTO_DIAS", "1"))
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
-# Cookie Secure só funciona com HTTPS; em desenvolvimento local use COOKIE_SECURE=false
+# Cookie Secure só trafega em HTTPS. Com o proxy TLS do docker-compose (https://localhost)
+# o valor padrão true funciona também no ambiente local.
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "true").lower() == "true"
 
 # Bloqueio automático após falhas de login consecutivas
@@ -41,11 +25,15 @@ MINUTOS_BLOQUEIO_LOGIN = 15
 LIMITE_REQUISICOES_LOGIN = 7
 JANELA_RATE_LIMIT_SEGUNDOS = 60
 
+# Rate limiting dos pedidos de e-mail (recuperação de senha e reenvio de ativação),
+# por IP e por e-mail: cada pedido grava na trilha de auditoria e pode enviar e-mail
+LIMITE_REQUISICOES_EMAIL = 5
+
 # Ambiente de execução: controla o fallback de e-mail (nunca logar tokens em produção)
 AMBIENTE = os.getenv("ENV", "development").strip().lower()
 
 # URL pública do frontend: usada no CORS e nos links enviados por e-mail
-FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3006")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "https://localhost")
 
 # E-mail (ativação de conta e redefinição de senha)
 SMTP_HOST = os.getenv("SMTP_HOST", "").strip()
